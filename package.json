@@ -1,0 +1,34 @@
+{
+  "name": "google-drive-uploader",
+  "version": "1.0.0",
+  "description": "Crée automatiquement une structure de dossiers et fichiers dans Google Drive à partir d'un fichier JSON",
+  "main": "index.ts",
+  "scripts": {
+    "start": "ts-node index.ts",
+    "build": "tsc",
+    "dev": "ts-node-dev index.ts"
+  },
+  "keywords": [
+    "google-drive",
+    "automation",
+    "upload"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "cli-progress": "^3.12.0",
+    "fluent-ffmpeg": "^2.1.3",
+    "googleapis": "^128.0.0",
+    "open": "^8.4.0",
+    "youtube-dl-exec": "^2.4.0"
+  },
+  "devDependencies": {
+    "@types/cli-progress": "^3.11.6",
+    "@types/fluent-ffmpeg": "^2.1.28",
+    "@types/node": "^20.0.0",
+    "ts-node": "^10.9.0",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.0.0"
+  }
+}

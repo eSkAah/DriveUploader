@@ -1,0 +1,16 @@
+# Credentials et tokens
+credentials.json
+token.json
+
+# Dependencies
+node_modules/
+
+# Build
+dist/
+
+# Environment
+.env
+
+# OS
+.DS_Store
+Thumbs.db

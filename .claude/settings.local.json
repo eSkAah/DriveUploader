@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install)",
+      "Bash(if exist token.json del token.json)",
+      "Bash(npm start)",
+      "Bash(npm install:*)",
+      "Bash(npx youtube-dl-exec:*)",
+      "Bash(npx copyfiles:*)",
+      "Bash(npm run dev:*)",
+      "Bash(yt-dlp:*)",
+      "Bash(pip install:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
