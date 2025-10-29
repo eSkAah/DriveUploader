@@ -5,8 +5,9 @@ import './App.css';
 interface VideoProgress {
   videoIndex: number;
   videoName: string;
-  step: 'download' | 'compress' | 'upload';
+  step: 'waiting' | 'download' | 'compress' | 'upload';
   progress: number;
+  showProgress: boolean; // true = progress bar, false = spinner only
 }
 
 interface VideoComplete {
@@ -32,19 +33,25 @@ function App() {
   const [videoProgress, setVideoProgress] = useState<Map<number, VideoProgress>>(new Map());
   const [completedVideos, setCompletedVideos] = useState<VideoComplete[]>([]);
   const [driveLink, setDriveLink] = useState('');
+  const [folderName, setFolderName] = useState('AIDD Formation');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    console.log('🔌 Initialisation de la connexion Socket.io...');
     const newSocket = io('http://localhost:5000');
 
     newSocket.on('connect', () => {
       setConnected(true);
-      console.log('Connecté au serveur');
+      console.log('✅ Connecté au serveur Socket.io');
     });
 
     newSocket.on('disconnect', () => {
       setConnected(false);
-      console.log('Déconnecté du serveur');
+      console.log('❌ Déconnecté du serveur');
+    });
+
+    newSocket.on('connect_error', (error) => {
+      console.error('❌ Erreur de connexion:', error);
     });
 
     newSocket.on('upload:started', (data: { totalVideos: number; videos: VideoInfo[] }) => {
@@ -58,7 +65,8 @@ function App() {
           videoIndex: v.index,
           videoName: v.name,
           step: 'download',
-          progress: 0
+          progress: 0,
+          showProgress: false
         });
       });
       setVideoProgress(initialProgress);
@@ -99,8 +107,15 @@ function App() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // Validation du nom du dossier
+    if (!folderName.trim()) {
+      alert('Veuillez entrer un nom de dossier');
+      return;
+    }
+
     const formData = new FormData();
     formData.append('dataFile', file);
+    formData.append('folderName', folderName.trim());
 
     try {
       const response = await fetch('http://localhost:5000/api/upload/start', {
@@ -120,6 +135,7 @@ function App() {
 
   const getStepIcon = (step: string) => {
     switch (step) {
+      case 'waiting': return '⏸️';
       case 'download': return '⬇️';
       case 'compress': return '🗜️';
       case 'upload': return '☁️';
@@ -129,6 +145,7 @@ function App() {
 
   const getStepLabel = (step: string) => {
     switch (step) {
+      case 'waiting': return 'En attente';
       case 'download': return 'Téléchargement';
       case 'compress': return 'Compression';
       case 'upload': return 'Upload Drive';
@@ -166,6 +183,21 @@ function App() {
             <h2 className="card-title">Sélectionner vos vidéos</h2>
             <p className="card-subtitle">Chargez votre fichier data.json pour commencer</p>
 
+            <div className="folder-input-container">
+              <label htmlFor="folderName" className="folder-label">
+                Nom du dossier parent
+              </label>
+              <input
+                id="folderName"
+                type="text"
+                value={folderName}
+                onChange={(e) => setFolderName(e.target.value)}
+                disabled={!connected}
+                className="folder-input"
+                placeholder="Ex: AIDD Formation"
+              />
+            </div>
+
             <input
               ref={fileInputRef}
               type="file"
@@ -177,11 +209,13 @@ function App() {
 
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={!connected}
+              disabled={!connected || !folderName.trim()}
               className="upload-button"
             >
               <span className="button-icon">+</span>
-              <span className="button-text">Choisir un fichier</span>
+              <span className="button-text">
+                {connected ? 'Choisir un fichier' : 'Connexion au serveur...'}
+              </span>
             </button>
           </div>
         )}
@@ -217,17 +251,19 @@ function App() {
                   const isCompleted = completedVideos.some(v => v.videoIndex === index);
                   const completedInfo = completedVideos.find(v => v.videoIndex === index);
 
+                  const isWaiting = progress.step === 'waiting';
+
                   return (
                     <div
                       key={index}
-                      className={`glass-card video-card ${isCompleted ? 'completed' : ''}`}
+                      className={`glass-card video-card ${isCompleted ? 'completed' : ''} ${isWaiting ? 'waiting' : ''}`}
                     >
                       <div className="video-header">
                         <div className="video-info">
                           <div className="video-number">#{index + 1}</div>
                           <div className="video-details">
                             <div className="video-name">{progress.videoName}</div>
-                            {!isCompleted && (
+                            {!isCompleted && progress.step && (
                               <div className="video-step">
                                 <span className="step-icon">{getStepIcon(progress.step)}</span>
                                 <span className="step-text">{getStepLabel(progress.step)}</span>
@@ -240,33 +276,54 @@ function App() {
                             <span>✓</span>
                           </div>
                         )}
+                        {isWaiting && (
+                          <div className="video-status-badge waiting">
+                            <span>⏸️</span>
+                          </div>
+                        )}
                       </div>
 
-                      {!isCompleted && (
+                      {!isCompleted && !isWaiting && (
                         <>
-                          {/* Barre de progression principale */}
-                          <div className="progress-bar-container">
-                            <div
-                              className={`progress-bar ${progress.step}`}
-                              style={{ width: `${progress.progress}%` }}
-                            ></div>
-                          </div>
-                          <div className="progress-info">
-                            <span className="progress-text">{progress.progress}%</span>
-                            <span className="progress-step-detail">
-                              {progress.step === 'download' && 'Téléchargement en cours...'}
-                              {progress.step === 'compress' && 'Compression en cours...'}
-                              {progress.step === 'upload' && 'Upload vers Drive...'}
-                            </span>
-                          </div>
+                          {/* Spinner pour download, Progress bar pour upload */}
+                          {progress.showProgress ? (
+                            <>
+                              {/* Barre de progression (upload) */}
+                              <div className="progress-bar-container">
+                                <div
+                                  className={`progress-bar ${progress.step}`}
+                                  style={{ width: `${progress.progress}%` }}
+                                ></div>
+                              </div>
+                              <div className="progress-info">
+                                <span className="progress-text">{progress.progress}%</span>
+                                <span className="progress-step-detail">
+                                  {progress.step === 'compress' && progress.progress < 99 && 'Compression (ultrafast)...'}
+                                  {progress.step === 'compress' && progress.progress === 99 && 'Finalisation compression...'}
+                                  {progress.step === 'upload' && progress.progress < 99 && 'Upload vers Drive...'}
+                                  {progress.step === 'upload' && progress.progress === 99 && 'Finalisation upload...'}
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              {/* Spinner (download) */}
+                              <div className="spinner-container">
+                                <div className="spinner"></div>
+                                <span className="spinner-text">
+                                  {progress.step === 'download' && 'Téléchargement en cours...'}
+                                </span>
+                              </div>
+                            </>
+                          )}
 
-                          {/* Mini indicateur des 3 étapes */}
+                          {/* Mini indicateur des étapes */}
                           <div className="steps-indicator">
-                            <div className={`step-dot ${progress.step === 'download' || progress.step === 'compress' || progress.step === 'upload' ? 'active' : ''} ${progress.step !== 'download' ? 'done' : ''}`}>
+                            <div className={`step-dot ${progress.step === 'download' ? 'active' : 'done'}`}>
                               <span className="step-dot-label">1</span>
                             </div>
                             <div className="step-line"></div>
-                            <div className={`step-dot ${progress.step === 'compress' || progress.step === 'upload' ? 'active' : ''} ${progress.step === 'upload' ? 'done' : ''}`}>
+                            <div className={`step-dot ${progress.step === 'compress' ? 'active' : (progress.step === 'upload' ? 'done' : '')}`}>
                               <span className="step-dot-label">2</span>
                             </div>
                             <div className="step-line"></div>
@@ -321,6 +378,7 @@ function App() {
                   setAllVideos([]);
                   setVideoProgress(new Map());
                   setCompletedVideos([]);
+                  setFolderName('AIDD Formation');
                 }}
                 className="restart-button"
               >

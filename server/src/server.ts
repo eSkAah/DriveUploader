@@ -4,156 +4,278 @@ import { Server } from 'socket.io';
 import cors from 'cors';
 import multer from 'multer';
 import * as fs from 'fs';
-import * as path from 'path';
 import { authorize } from './auth';
 import { GoogleDriveUploader } from './uploader';
+import { config, UPLOADS_DIR, TEMP_DIR } from './config';
+import { Logger, ensureDirectoryExists, cleanDirectory, ensureMp4Extension } from './utils';
+import { CourseStructure, UploadStatus, VideoInfo } from './types';
 
 const app = express();
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: {
-    origin: 'http://localhost:3000',
+    origin: config.clientUrl,
     methods: ['GET', 'POST']
   }
 });
 
 // Middleware
-app.use(cors());
+app.use(cors({ origin: config.clientUrl }));
 app.use(express.json());
 
-// Multer pour recevoir les fichiers JSON
-const upload = multer({ dest: 'uploads/' });
+// Ensure uploads directory exists
+ensureDirectoryExists(UPLOADS_DIR);
 
-// État global de l'upload
-let currentUpload: {
-  inProgress: boolean;
-  totalVideos: number;
-  processedVideos: number;
-} = {
+// Multer configuration for receiving JSON files
+const upload = multer({
+  dest: UPLOADS_DIR,
+  limits: {
+    fileSize: 10 * 1024 * 1024 // 10MB max
+  },
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'application/json') {
+      cb(null, true);
+    } else {
+      cb(new Error('Only JSON files are allowed'));
+    }
+  }
+});
+
+// Global upload state
+let currentUpload: UploadStatus = {
   inProgress: false,
   totalVideos: 0,
   processedVideos: 0
 };
 
-// Route de santé
+// Health check route
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Server is running' });
 });
 
-// Route pour obtenir le statut de l'upload
+// Get upload status route
 app.get('/api/upload/status', (req, res) => {
   res.json(currentUpload);
 });
 
-// Route pour démarrer l'upload
+// Start upload route
 app.post('/api/upload/start', upload.single('dataFile'), async (req, res) => {
   if (currentUpload.inProgress) {
-    return res.status(400).json({ error: 'Un upload est déjà en cours' });
+    return res.status(400).json({ error: 'An upload is already in progress' });
   }
 
   if (!req.file) {
-    return res.status(400).json({ error: 'Aucun fichier JSON fourni' });
+    return res.status(400).json({ error: 'No JSON file provided' });
+  }
+
+  // Get custom folder name from request (with fallback to default)
+  const folderName = req.body.folderName?.trim() || config.rootFolderName;
+
+  if (!folderName) {
+    return res.status(400).json({ error: 'Folder name is required' });
   }
 
   try {
-    // Lire le fichier JSON
+    // Read JSON file
     const dataPath = req.file.path;
-    const data = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
+    const data: CourseStructure = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
 
-    // Nettoyer le fichier uploadé
+    // Validate data structure
+    if (!data.chapters || !Array.isArray(data.chapters)) {
+      fs.unlinkSync(dataPath);
+      return res.status(400).json({ error: 'Invalid JSON structure' });
+    }
+
+    // Clean up uploaded file
     fs.unlinkSync(dataPath);
 
-    // Marquer l'upload comme en cours
+    // Mark upload as in progress
     currentUpload.inProgress = true;
     currentUpload.totalVideos = data.chapters.reduce(
-      (total: number, chapter: any) => total + chapter.videos.length,
+      (total, chapter) => total + chapter.videos.length,
       0
     );
     currentUpload.processedVideos = 0;
 
-    // Répondre immédiatement
+    // Respond immediately
     res.json({
       success: true,
-      message: 'Upload démarré',
-      totalVideos: currentUpload.totalVideos
+      message: 'Upload started',
+      totalVideos: currentUpload.totalVideos,
+      folderName: folderName
     });
 
-    // Démarrer l'upload en arrière-plan
-    startUploadProcess(data);
+    // Start upload process in background with custom folder name
+    startUploadProcess(data, folderName);
   } catch (error) {
     currentUpload.inProgress = false;
-    console.error('Erreur lors du démarrage de l\'upload:', error);
-    res.status(500).json({ error: 'Erreur lors du traitement du fichier' });
+    Logger.error('Failed to start upload', error);
+
+    // Clean up file if it exists
+    if (req.file && fs.existsSync(req.file.path)) {
+      fs.unlinkSync(req.file.path);
+    }
+
+    res.status(500).json({ error: 'Failed to process file' });
   }
 });
 
-// Fonction pour démarrer le processus d'upload
-async function startUploadProcess(data: any) {
+/**
+ * Starts the upload process in background
+ */
+async function startUploadProcess(data: CourseStructure, rootFolderName: string): Promise<void> {
   try {
-    // Créer la liste de toutes les vidéos avec leur index
-    const allVideos: Array<{ chapter: string; video: any; index: number }> = [];
+    // Create list of all videos with their index
+    const allVideos: VideoInfo[] = [];
     let videoIndex = 0;
 
     for (const chapter of data.chapters) {
       for (const video of chapter.videos) {
-        allVideos.push({ chapter: chapter.name, video, index: videoIndex });
+        allVideos.push({
+          index: videoIndex,
+          name: ensureMp4Extension(video.title),
+          chapter: chapter.name,
+          url: video.url
+        });
         videoIndex++;
       }
     }
 
-    // Émettre l'événement de début avec la liste complète
+    // Emit start event with complete video list (all in waiting state initially)
     io.emit('upload:started', {
       totalVideos: currentUpload.totalVideos,
-      videos: allVideos.map(v => ({
-        index: v.index,
-        name: v.video.title.endsWith('.mp4') ? v.video.title : `${v.video.title}.mp4`,
-        chapter: v.chapter
-      }))
+      videos: allVideos
     });
 
-    // Authentifier avec Google Drive
+    // Emit waiting state for all videos
+    for (const videoInfo of allVideos) {
+      io.emit('video:progress', {
+        videoIndex: videoInfo.index,
+        videoName: videoInfo.name,
+        step: 'waiting',
+        progress: 0,
+        showProgress: false
+      });
+    }
+
+    Logger.info(`Starting upload process for ${currentUpload.totalVideos} videos`);
+    Logger.info(`Root folder name: "${rootFolderName}"`);
+    Logger.info(`Queue system: max ${config.maxConcurrentUploads} concurrent uploads`);
+
+    // Clean temp directory before starting
+    Logger.info('Cleaning temporary directory...');
+    cleanDirectory(TEMP_DIR);
+
+    // Authenticate with Google Drive
     const auth = await authorize();
     const uploader = new GoogleDriveUploader(auth, io);
 
-    // Créer le dossier racine
-    const rootFolderName = 'AIDD Formation';
+    // Create root folder with custom name
+    Logger.info(`Creating root folder: ${rootFolderName}`);
     const rootFolderId = await uploader.createFolder(rootFolderName);
 
-    // Traiter chaque chapitre
+    // Create all chapter folders first
+    Logger.info('Creating chapter folders...');
+    const chapterFolders = new Map<string, string>();
     for (const chapter of data.chapters) {
       const chapterFolderId = await uploader.createFolder(chapter.name, rootFolderId);
-
-      // Traiter chaque vidéo
-      for (const video of chapter.videos) {
-        try {
-          const videoFileName = video.title.endsWith('.mp4')
-            ? video.title
-            : `${video.title}.mp4`;
-
-          await uploader.processVideo(
-            video.url,
-            videoFileName,
-            chapterFolderId,
-            currentUpload.processedVideos
-          );
-
-          currentUpload.processedVideos++;
-        } catch (error) {
-          console.error(`Erreur avec la vidéo ${video.title}:`, error);
-          io.emit('video:error', {
-            videoIndex: currentUpload.processedVideos,
-            videoName: video.title,
-            error: 'Échec du traitement'
-          });
-          currentUpload.processedVideos++;
-        }
-      }
+      chapterFolders.set(chapter.name, chapterFolderId);
+      Logger.success(`  Chapter: ${chapter.name}`);
     }
 
-    // Nettoyer
-    uploader.cleanup();
+    // Process videos with queue system (max N concurrent)
+    Logger.info(`Starting QUEUE-BASED processing (max ${config.maxConcurrentUploads} concurrent)...`);
 
-    // Émettre l'événement de fin
+    let activeCount = 0;
+    let currentIndex = 0;
+    let completedCount = 0;
+    const errors: string[] = [];
+    const allPromises: Promise<void>[] = [];
+
+    // Resolve when all videos are processed
+    let resolveAll: (() => void) | undefined;
+    const allVideosComplete = new Promise<void>((resolve) => {
+      resolveAll = resolve;
+    });
+
+    // Process video function
+    const processNextVideo = async (): Promise<void> => {
+      if (currentIndex >= allVideos.length) {
+        return;
+      }
+
+      const videoInfo = allVideos[currentIndex];
+      currentIndex++;
+      activeCount++;
+
+      const videoNum = videoInfo.index + 1;
+      Logger.info(`[Queue] Starting video ${videoNum}/${currentUpload.totalVideos}: ${videoInfo.name} (${activeCount} active)`);
+
+      try {
+        const chapterFolderId = chapterFolders.get(videoInfo.chapter);
+        if (!chapterFolderId) {
+          throw new Error(`Chapter folder not found: ${videoInfo.chapter}`);
+        }
+
+        await uploader.processVideo(
+          videoInfo.url,
+          videoInfo.name,
+          chapterFolderId,
+          videoInfo.index
+        );
+
+        currentUpload.processedVideos++;
+        completedCount++;
+        Logger.success(`[Video ${videoNum}/${currentUpload.totalVideos}] COMPLETE: ${videoInfo.name} (${currentUpload.processedVideos}/${currentUpload.totalVideos})`);
+      } catch (error) {
+        Logger.error(`[Video ${videoNum}/${currentUpload.totalVideos}] FAILED: ${videoInfo.name}`, error);
+        io.emit('video:error', {
+          videoIndex: videoInfo.index,
+          videoName: videoInfo.name,
+          error: 'Processing failed'
+        });
+        errors.push(videoInfo.name);
+        currentUpload.processedVideos++;
+        completedCount++;
+      } finally {
+        activeCount--;
+        Logger.info(`[Queue] Finished video ${videoNum}. Active count: ${activeCount}, Completed: ${completedCount}/${allVideos.length}, Remaining: ${allVideos.length - currentIndex}`);
+
+        // Start next video in queue if available
+        if (currentIndex < allVideos.length) {
+          const nextPromise = processNextVideo();
+          allPromises.push(nextPromise);
+        }
+
+        // Check if all videos are complete
+        if (completedCount === allVideos.length) {
+          Logger.info(`[Queue] All ${allVideos.length} videos processed!`);
+          if (resolveAll) {
+            resolveAll();
+          }
+        }
+      }
+    };
+
+    // Start initial batch (up to maxConcurrentUploads)
+    const initialBatch = Math.min(config.maxConcurrentUploads, allVideos.length);
+    Logger.info(`[Queue] Starting initial batch of ${initialBatch} videos...`);
+
+    for (let i = 0; i < initialBatch; i++) {
+      const promise = processNextVideo();
+      allPromises.push(promise);
+    }
+
+    // Wait for all videos to complete
+    await allVideosComplete;
+
+    Logger.success(`ALL VIDEOS COMPLETE! (${currentUpload.processedVideos}/${currentUpload.totalVideos})`);
+
+    // Clean up
+    uploader.cleanup();
+    cleanDirectory(UPLOADS_DIR);
+
+    // Emit completion event
     io.emit('upload:complete', {
       totalProcessed: currentUpload.processedVideos,
       driveLink: `https://drive.google.com/drive/folders/${rootFolderId}`
@@ -161,28 +283,31 @@ async function startUploadProcess(data: any) {
 
     currentUpload.inProgress = false;
   } catch (error) {
-    console.error('Erreur fatale lors de l\'upload:', error);
-    io.emit('upload:error', { error: 'Erreur fatale lors de l\'upload' });
+    Logger.error('Fatal error during upload', error);
+    io.emit('upload:error', { error: 'Fatal error during upload' });
     currentUpload.inProgress = false;
+
+    // Clean up on fatal error
+    cleanDirectory(UPLOADS_DIR);
   }
 }
 
-// Gestion des connexions Socket.io
+// Socket.IO connection handling
 io.on('connection', (socket) => {
-  console.log('Client connecté:', socket.id);
+  Logger.info(`Client connected: ${socket.id}`);
 
   socket.on('disconnect', () => {
-    console.log('Client déconnecté:', socket.id);
+    Logger.info(`Client disconnected: ${socket.id}`);
   });
 });
 
-// Démarrer le serveur
-const PORT = process.env.PORT || 5000;
-httpServer.listen(PORT, () => {
+// Start server
+httpServer.listen(config.port, () => {
   console.log('╔════════════════════════════════════════╗');
   console.log('║   Google Drive Uploader Server        ║');
-  console.log(`║   Port: ${PORT}                           ║`);
+  console.log(`║   Port: ${config.port}                           ║`);
   console.log('╚════════════════════════════════════════╝\n');
-  console.log(`🚀 Serveur démarré sur http://localhost:${PORT}`);
-  console.log(`🔌 WebSocket prêt sur ws://localhost:${PORT}\n`);
+  Logger.success(`Server started on http://localhost:${config.port}`);
+  Logger.success(`WebSocket ready on ws://localhost:${config.port}`);
+  Logger.info(`Client URL: ${config.clientUrl}\n`);
 });

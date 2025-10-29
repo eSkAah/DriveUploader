@@ -1,60 +1,84 @@
 import { google } from 'googleapis';
 import * as fs from 'fs';
-import * as path from 'path';
 import * as http from 'http';
 import * as url from 'url';
 import open from 'open';
+import { config, SCOPES, AUTH_TIMEOUT_MS } from './config';
+import { Logger } from './utils';
 
-const SCOPES = ['https://www.googleapis.com/auth/drive'];
-const TOKEN_PATH = path.join(__dirname, '..', 'token.json');
-const CREDENTIALS_PATH = path.join(__dirname, '..', 'credentials.json');
-const REDIRECT_URI = 'http://localhost:3000/oauth2callback';
+interface Credentials {
+  installed?: {
+    client_id: string;
+    client_secret: string;
+  };
+  web?: {
+    client_id: string;
+    client_secret: string;
+  };
+}
 
 /**
- * Crée un client OAuth2 et obtient l'autorisation si nécessaire
+ * Creates an OAuth2 client and obtains authorization if necessary
  */
 export async function authorize(): Promise<any> {
-  // Charger les credentials
-  let credentials;
-  try {
-    const content = fs.readFileSync(CREDENTIALS_PATH, 'utf-8');
-    credentials = JSON.parse(content);
-  } catch (error) {
-    console.error('\n❌ Fichier credentials.json non trouvé!');
-    console.error('\nVeuillez suivre ces étapes:');
-    console.error('1. Allez sur https://console.cloud.google.com/');
-    console.error('2. Créez un projet et activez l\'API Google Drive');
-    console.error('3. Créez des credentials OAuth 2.0 (Web application)');
-    console.error('4. Téléchargez le fichier JSON et renommez-le en "credentials.json"');
-    console.error('5. Placez-le dans le dossier server/\n');
+  const credentials = loadCredentials();
+
+  if (!credentials) {
+    displayCredentialsInstructions();
     process.exit(1);
   }
 
-  const { client_secret, client_id } = credentials.installed || credentials.web;
+  const { client_secret, client_id } = credentials.installed || credentials.web!;
   const oAuth2Client = new google.auth.OAuth2(
     client_id,
     client_secret,
-    REDIRECT_URI
+    config.redirectUri
   );
 
-  // Vérifier si on a déjà un token
-  if (fs.existsSync(TOKEN_PATH)) {
+  // Check if we already have a token
+  if (fs.existsSync(config.tokenPath)) {
     try {
-      const token = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf-8'));
+      const token = JSON.parse(fs.readFileSync(config.tokenPath, 'utf-8'));
       oAuth2Client.setCredentials(token);
-      console.log('✅ Authentification existante chargée\n');
+      Logger.success('Existing authentication loaded');
       return oAuth2Client;
     } catch (error) {
-      console.log('⚠️  Token existant invalide, nouvelle authentification nécessaire\n');
+      Logger.warning('Existing token is invalid, new authentication required');
     }
   }
 
-  // Sinon, obtenir un nouveau token
+  // Otherwise, get a new token
   return getNewToken(oAuth2Client);
 }
 
 /**
- * Obtient un nouveau token via le flux OAuth avec serveur local
+ * Load credentials from file
+ */
+function loadCredentials(): Credentials | null {
+  try {
+    const content = fs.readFileSync(config.credentialsPath, 'utf-8');
+    return JSON.parse(content);
+  } catch (error) {
+    Logger.error('credentials.json file not found!');
+    return null;
+  }
+}
+
+/**
+ * Display instructions for obtaining credentials
+ */
+function displayCredentialsInstructions(): void {
+  console.error('\n❌ credentials.json file not found!');
+  console.error('\nPlease follow these steps:');
+  console.error('1. Go to https://console.cloud.google.com/');
+  console.error('2. Create a project and enable the Google Drive API');
+  console.error('3. Create OAuth 2.0 credentials (Web application)');
+  console.error('4. Download the JSON file and rename it to "credentials.json"');
+  console.error('5. Place it in the server/ folder\n');
+}
+
+/**
+ * Obtains a new token via OAuth flow with local server
  */
 async function getNewToken(oAuth2Client: any): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -63,60 +87,60 @@ async function getNewToken(oAuth2Client: any): Promise<any> {
       scope: SCOPES,
     });
 
-    console.log('🔐 Autorisation Google Drive nécessaire...\n');
-    console.log('📋 Un navigateur va s\'ouvrir automatiquement.');
-    console.log('   Si ce n\'est pas le cas, copiez cette URL dans votre navigateur:\n');
+    Logger.info('Google Drive authorization required...');
+    console.log('\n📋 A browser will open automatically.');
+    console.log('   If it doesn\'t, copy this URL into your browser:\n');
     console.log(authUrl + '\n');
 
-    // Créer un serveur local temporaire pour recevoir le callback
+    // Create a temporary local server to receive the callback
     const server = http.createServer(async (req, res) => {
       try {
         if (req.url && req.url.indexOf('/oauth2callback') > -1) {
-          const qs = new url.URL(req.url, 'http://localhost:3000').searchParams;
+          const qs = new url.URL(req.url, `http://localhost:${config.port}`).searchParams;
           const code = qs.get('code');
 
           if (!code) {
-            res.end('❌ Erreur: code d\'autorisation non reçu');
+            res.end('❌ Error: authorization code not received');
             server.close();
-            reject(new Error('Code d\'autorisation non reçu'));
+            reject(new Error('Authorization code not received'));
             return;
           }
 
-          res.end('✅ Autorisation réussie! Vous pouvez fermer cette fenêtre et retourner au terminal.');
+          res.end('✅ Authorization successful! You can close this window and return to the terminal.');
 
-          // Échanger le code contre des tokens
+          // Exchange the code for tokens
           const { tokens } = await oAuth2Client.getToken(code);
           oAuth2Client.setCredentials(tokens);
 
-          // Sauvegarder le token
-          fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2));
-          console.log('\n✅ Token sauvegardé dans token.json');
-          console.log('✅ Authentification réussie!\n');
+          // Save the token
+          fs.writeFileSync(config.tokenPath, JSON.stringify(tokens, null, 2));
+          Logger.success('Token saved in token.json');
+          Logger.success('Authentication successful!');
 
           server.close();
           resolve(oAuth2Client);
         }
       } catch (error) {
-        console.error('\n❌ Erreur lors de l\'authentification:', error);
-        res.end('❌ Erreur lors de l\'authentification. Vérifiez le terminal.');
+        Logger.error('Error during authentication', error);
+        res.end('❌ Authentication error. Check the terminal.');
         server.close();
         reject(error);
       }
     });
 
     server.listen(3000, () => {
-      console.log('🌐 Serveur local démarré sur http://localhost:3000\n');
-      // Ouvrir le navigateur automatiquement
+      Logger.info('Local server started on http://localhost:3000');
+
+      // Open the browser automatically
       open(authUrl).catch(() => {
-        console.log('⚠️  Impossible d\'ouvrir le navigateur automatiquement.');
-        console.log('   Veuillez copier l\'URL ci-dessus manuellement.\n');
+        Logger.warning('Could not open browser automatically. Please copy the URL manually.');
       });
     });
 
-    // Timeout après 5 minutes
+    // Timeout after 5 minutes
     setTimeout(() => {
       server.close();
-      reject(new Error('Timeout: Authentification non complétée après 5 minutes'));
-    }, 5 * 60 * 1000);
+      reject(new Error('Timeout: Authentication not completed after 5 minutes'));
+    }, AUTH_TIMEOUT_MS);
   });
 }

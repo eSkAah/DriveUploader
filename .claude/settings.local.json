@@ -9,7 +9,14 @@
       "Bash(npx copyfiles:*)",
       "Bash(npm run dev:*)",
       "Bash(yt-dlp:*)",
-      "Bash(pip install:*)"
+      "Bash(pip install:*)",
+      "Bash(curl:*)",
+      "Bash(dir \"%APPDATA%\\Python\\Python313\\Scripts\\yt-dlp.exe\")",
+      "Bash(where:*)",
+      "Bash(tree:*)",
+      "Bash(dir:*)",
+      "Bash(powershell -Command \"Get-Content App.css | Measure-Object -Line | Select-Object -ExpandProperty Lines\")",
+      "mcp__ide__getDiagnostics"
     ],
     "deny": [],
     "ask": []

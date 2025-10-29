@@ -1,0 +1,58 @@
+{
+  "chapters": [
+    {
+      "name": "Chapter 1 - Introduction",
+      "videos": [
+        {
+          "title": "01 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    },
+     {
+      "name": "Chapter 2 - Test",
+      "videos": [
+        {
+          "title": "02 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    },
+    {
+      "name": "Chapter 1 - Introduction",
+      "videos": [
+        {
+          "title": "03 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    },
+     {
+      "name": "Chapter 2 - Test",
+      "videos": [
+        {
+          "title": "04 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    },
+    {
+      "name": "Chapter 1 - Introduction",
+      "videos": [
+        {
+          "title": "05 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    },
+     {
+      "name": "Chapter 2 - Test",
+      "videos": [
+        {
+          "title": "06 - Welcome",
+          "url": "https://d1yei2z3i6k35z.cloudfront.net/3432899/6786294bdd94f_1-4StackIApersonnelle.mp4"
+        }
+      ]
+    }
+  ]
+}

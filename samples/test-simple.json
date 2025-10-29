@@ -1,0 +1,13 @@
+{
+  "chapters": [
+    {
+      "name": "Test Upload",
+      "videos": [
+        {
+          "title": "01 - Test Video",
+          "url": "https://www.youtube.com/watch?v=dPssew6ZmmA"
+        }
+      ]
+    }
+  ]
+}
